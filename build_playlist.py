@@ -6,15 +6,11 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 SOURCES = {
-    "France": "https://iptv-org.github.io/iptv/countries/fr.m3u",
-    "Turquie": "https://iptv-org.github.io/iptv/countries/tr.m3u",
+    "FR": "https://iptv-org.github.io/iptv/countries/fr.m3u",
+    "TR": "https://iptv-org.github.io/iptv/countries/tr.m3u",
 }
 VOD_FILE = Path("vod_sources.json")
 OUTPUT_FILE = Path("playlist_fr_tr.m3u")
-
-# "simple" -> uniquement "France", "Turquie", "VOD"
-# "theme"  -> "France - Info", "France - Sport", "Turquie - Généraliste", etc.
-GROUP_MODE = "simple"
 
 CHECK_STREAMS = True
 SKIP_DEAD = True
@@ -23,16 +19,21 @@ MAX_WORKERS = 24
 USER_AGENT = "Mozilla/5.0"
 
 THEME_MAP = {
+    "entertainment": "Divertissement",
     "news": "Info",
     "sports": "Sport",
     "movies": "Cinéma",
     "series": "Séries",
-    "entertainment": "Divertissement",
     "kids": "Jeunesse",
     "music": "Musique",
     "documentary": "Documentaire",
     "education": "Découverte",
     "general": "Généraliste",
+    "culture": "Culture",
+    "lifestyle": "Art de vivre",
+    "auto": "Auto",
+    "cooking": "Cuisine",
+    "business": "Économie",
 }
 
 
@@ -42,36 +43,38 @@ def fetch_text(url: str) -> str:
         return resp.read().decode("utf-8", errors="replace")
 
 
-def normalize_group(raw_group: str, country_label: str) -> str:
-    if GROUP_MODE == "simple":
-        return country_label
-
+def normalize_group(raw_group: str, country_code: str) -> str:
     first_cat = raw_group.split(";")[0].strip().lower()
-    theme = THEME_MAP.get(first_cat, "Autres")
-    return f"{country_label} - {theme}"
+    theme = THEME_MAP.get(first_cat, "Généraliste")
+    return f"{theme} {country_code}"
 
 
-def apply_group_title(extinf: str, country_label: str) -> str:
+def apply_group_title(extinf: str, country_code: str) -> str:
     match = re.search(r'group-title="([^"]*)"', extinf)
     raw_group = match.group(1) if match else ""
-    target_group = normalize_group(raw_group, country_label)
+    target_group = normalize_group(raw_group, country_code)
 
     if match:
-        return re.sub(r'group-title="[^"]*"', f'group-title="{target_group}"', extinf, count=1)
+        return re.sub(
+            r'group-title="[^"]*"',
+            f'group-title="{target_group}"',
+            extinf,
+            count=1,
+        )
 
     parts = extinf.split(",", 1)
     name = parts[1] if len(parts) > 1 else "Chaîne"
     return f'{parts[0]} group-title="{target_group}",{name}'
 
 
-def parse_m3u(content: str, country_label: str) -> list[tuple[str, str]]:
+def parse_m3u(content: str, country_code: str) -> list[tuple[str, str]]:
     entries: list[tuple[str, str]] = []
     lines = [line.strip() for line in content.splitlines() if line.strip()]
     i = 0
     while i < len(lines):
         line = lines[i]
         if line.startswith("#EXTINF:"):
-            extinf = apply_group_title(line, country_label)
+            extinf = apply_group_title(line, country_code)
             if i + 1 < len(lines) and not lines[i + 1].startswith("#"):
                 url = lines[i + 1]
                 entries.append((extinf, url))
@@ -178,9 +181,9 @@ def main() -> None:
     seen_urls: set[str] = set()
     raw_entries: list[tuple[str, str]] = []
 
-    for label, url in SOURCES.items():
+    for country_code, url in SOURCES.items():
         content = fetch_text(url)
-        for extinf, stream_url in parse_m3u(content, label):
+        for extinf, stream_url in parse_m3u(content, country_code):
             if stream_url not in seen_urls:
                 seen_urls.add(stream_url)
                 raw_entries.append((extinf, stream_url))
