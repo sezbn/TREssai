@@ -10,13 +10,10 @@ SOURCES = {
     "TR": "https://iptv-org.github.io/iptv/countries/tr.m3u",
 }
 
-EXTRA_CATEGORY_SOURCES = {
-    "Cinéma": "https://iptv-org.github.io/iptv/categories/movies.m3u",
-    "Séries": "https://iptv-org.github.io/iptv/categories/series.m3u",
-}
-
 GIST_M3U_SOURCES = {
-    "Gist": "https://gist.githubusercontent.com/zek/209bcd5888473014d4cc5d82390e7d56/raw",
+    "Divertissement FR": (
+        "https://gist.githubusercontent.com/zek/209bcd5888473014d4cc5d82390e7d56/raw"
+    ),
 }
 
 VOD_FILE = Path("vod_sources.json")
@@ -27,6 +24,9 @@ SKIP_DEAD = True
 TIMEOUT_SECONDS = 3.0
 MAX_WORKERS = 24
 USER_AGENT = "Mozilla/5.0"
+
+# Vide : aucune exclusion particulière (Disney+ n'est pas filtré)
+EXCLUDED_KEYWORDS: tuple[str, ...] = ()
 
 THEME_MAP = {
     "entertainment": "Divertissement",
@@ -74,6 +74,52 @@ def set_group_title(extinf: str, target_group: str) -> str:
     return f'{parts[0]} group-title="{target_group}",{name}'
 
 
+def is_excluded_channel(extinf: str, url: str) -> bool:
+    if not EXCLUDED_KEYWORDS:
+        return False
+    haystack = f"{extinf} {url}".lower()
+    return any(keyword in haystack for keyword in EXCLUDED_KEYWORDS)
+
+
+def detect_fr_or_tr(
+    extinf: str, url: str, fallback_country: str | None = None
+) -> str | None:
+    if is_excluded_channel(extinf, url):
+        return None
+
+    tvg_match = re.search(r'tvg-id="([^"]*)"', extinf, flags=re.IGNORECASE)
+    tvg_id = tvg_match.group(1).lower() if tvg_match else ""
+
+    group_match = re.search(r'group-title="([^"]*)"', extinf, flags=re.IGNORECASE)
+    group_val = group_match.group(1).lower() if group_match else ""
+
+    title = extinf.split(",", 1)[1].lower() if "," in extinf else extinf.lower()
+
+    if (
+        re.search(r"\.fr(@|$)", tvg_id)
+        or group_val.endswith(" fr")
+        or group_val in {"fr", "france"}
+        or "(france)" in title
+        or re.search(r"\bfr\b", title)
+    ):
+        return "FR"
+
+    if (
+        re.search(r"\.tr(@|$)", tvg_id)
+        or group_val.endswith(" tr")
+        or group_val in {"tr", "turquie", "turkey"}
+        or "(turquie)" in title
+        or "(turkey)" in title
+        or re.search(r"\btr\b", title)
+    ):
+        return "TR"
+
+    if fallback_country in {"FR", "TR"}:
+        return fallback_country
+
+    return None
+
+
 def parse_country_m3u(content: str, country_code: str) -> list[tuple[str, str]]:
     entries: list[tuple[str, str]] = []
     lines = [line.strip() for line in content.splitlines() if line.strip()]
@@ -81,21 +127,25 @@ def parse_country_m3u(content: str, country_code: str) -> list[tuple[str, str]]:
     while i < len(lines):
         line = lines[i]
         if line.startswith("#EXTINF:"):
-            match = re.search(r'group-title="([^"]*)"', line)
-            raw_group = match.group(1) if match else ""
-            target_group = normalize_group(raw_group, country_code)
-            extinf = set_group_title(line, target_group)
             if i + 1 < len(lines) and not lines[i + 1].startswith("#"):
                 url = lines[i + 1]
-                entries.append((extinf, url))
+                detected = detect_fr_or_tr(
+                    line, url, fallback_country=country_code
+                )
+                if detected:
+                    match = re.search(r'group-title="([^"]*)"', line)
+                    raw_group = match.group(1) if match else ""
+                    target_group = normalize_group(raw_group, detected)
+                    extinf = set_group_title(line, target_group)
+                    entries.append((extinf, url))
                 i += 2
                 continue
         i += 1
     return entries
 
 
-def parse_fixed_group_m3u(
-    content: str, group_name: str, keep_existing_group: bool = False
+def parse_filtered_m3u(
+    content: str, default_group: str, keep_existing_group: bool = False
 ) -> list[tuple[str, str]]:
     entries: list[tuple[str, str]] = []
     lines = [line.strip() for line in content.splitlines() if line.strip()]
@@ -103,15 +153,17 @@ def parse_fixed_group_m3u(
     while i < len(lines):
         line = lines[i]
         if line.startswith("#EXTINF:"):
-            has_group = bool(re.search(r'group-title="([^"]+)"', line))
-            extinf = (
-                line
-                if (keep_existing_group and has_group)
-                else set_group_title(line, group_name)
-            )
             if i + 1 < len(lines) and not lines[i + 1].startswith("#"):
                 url = lines[i + 1]
-                entries.append((extinf, url))
+                detected = detect_fr_or_tr(line, url, fallback_country=None)
+                if detected:
+                    has_group = bool(re.search(r'group-title="([^"]+)"', line))
+                    extinf = (
+                        line
+                        if (keep_existing_group and has_group)
+                        else set_group_title(line, default_group)
+                    )
+                    entries.append((extinf, url))
                 i += 2
                 continue
         i += 1
@@ -125,13 +177,14 @@ def load_vod_entries() -> list[tuple[str, str]]:
     vod_entries: list[tuple[str, str]] = []
     for item in data:
         name = item.get("name", "VOD")
-        group = item.get("group", "VOD")
+        group = item.get("group", "VOD FR")
         logo = item.get("logo", "")
         url = item.get("url", "").strip()
         if url:
             logo_attr = f' tvg-logo="{logo}"' if logo else ""
             extinf = f'#EXTINF:-1{logo_attr} group-title="{group}",{name}'
-            vod_entries.append((extinf, url))
+            if detect_fr_or_tr(extinf, url, fallback_country=None):
+                vod_entries.append((extinf, url))
     return vod_entries
 
 
@@ -222,20 +275,13 @@ def main() -> None:
                 seen_urls.add(stream_url)
                 raw_entries.append((extinf, stream_url))
 
-    for group_name, url in EXTRA_CATEGORY_SOURCES.items():
-        content = fetch_text(url)
-        for extinf, stream_url in parse_fixed_group_m3u(content, group_name):
-            if stream_url not in seen_urls:
-                seen_urls.add(stream_url)
-                raw_entries.append((extinf, stream_url))
-
     for default_group, url in GIST_M3U_SOURCES.items():
         try:
             content = fetch_text(url)
         except (HTTPError, URLError, TimeoutError, OSError) as err:
             print(f"Avertissement : impossible de charger le Gist ({err})")
             continue
-        for extinf, stream_url in parse_fixed_group_m3u(
+        for extinf, stream_url in parse_filtered_m3u(
             content, default_group, keep_existing_group=True
         ):
             if stream_url not in seen_urls:
