@@ -9,6 +9,12 @@ SOURCES = {
     "FR": "https://iptv-org.github.io/iptv/countries/fr.m3u",
     "TR": "https://iptv-org.github.io/iptv/countries/tr.m3u",
 }
+
+EXTRA_CATEGORY_SOURCES = {
+    "Cinéma": "https://iptv-org.github.io/iptv/categories/movies.m3u",
+    "Séries": "https://iptv-org.github.io/iptv/categories/series.m3u",
+}
+
 VOD_FILE = Path("vod_sources.json")
 OUTPUT_FILE = Path("playlist_fr_tr.m3u")
 
@@ -49,11 +55,8 @@ def normalize_group(raw_group: str, country_code: str) -> str:
     return f"{theme} {country_code}"
 
 
-def apply_group_title(extinf: str, country_code: str) -> str:
+def set_group_title(extinf: str, target_group: str) -> str:
     match = re.search(r'group-title="([^"]*)"', extinf)
-    raw_group = match.group(1) if match else ""
-    target_group = normalize_group(raw_group, country_code)
-
     if match:
         return re.sub(
             r'group-title="[^"]*"',
@@ -67,14 +70,34 @@ def apply_group_title(extinf: str, country_code: str) -> str:
     return f'{parts[0]} group-title="{target_group}",{name}'
 
 
-def parse_m3u(content: str, country_code: str) -> list[tuple[str, str]]:
+def parse_country_m3u(content: str, country_code: str) -> list[tuple[str, str]]:
     entries: list[tuple[str, str]] = []
     lines = [line.strip() for line in content.splitlines() if line.strip()]
     i = 0
     while i < len(lines):
         line = lines[i]
         if line.startswith("#EXTINF:"):
-            extinf = apply_group_title(line, country_code)
+            match = re.search(r'group-title="([^"]*)"', line)
+            raw_group = match.group(1) if match else ""
+            target_group = normalize_group(raw_group, country_code)
+            extinf = set_group_title(line, target_group)
+            if i + 1 < len(lines) and not lines[i + 1].startswith("#"):
+                url = lines[i + 1]
+                entries.append((extinf, url))
+                i += 2
+                continue
+        i += 1
+    return entries
+
+
+def parse_fixed_group_m3u(content: str, group_name: str) -> list[tuple[str, str]]:
+    entries: list[tuple[str, str]] = []
+    lines = [line.strip() for line in content.splitlines() if line.strip()]
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if line.startswith("#EXTINF:"):
+            extinf = set_group_title(line, group_name)
             if i + 1 < len(lines) and not lines[i + 1].startswith("#"):
                 url = lines[i + 1]
                 entries.append((extinf, url))
@@ -183,29 +206,13 @@ def main() -> None:
 
     for country_code, url in SOURCES.items():
         content = fetch_text(url)
-        for extinf, stream_url in parse_m3u(content, country_code):
+        for extinf, stream_url in parse_country_m3u(content, country_code):
             if stream_url not in seen_urls:
                 seen_urls.add(stream_url)
                 raw_entries.append((extinf, stream_url))
 
-    for extinf, vod_url in load_vod_entries():
-        if vod_url not in seen_urls:
-            seen_urls.add(vod_url)
-            raw_entries.append((extinf, vod_url))
-
-    final_entries, ok_count, dead_count = filter_or_mark_entries(raw_entries)
-
-    out_lines = ["#EXTM3U"]
-    for extinf, stream_url in final_entries:
-        out_lines.append(extinf)
-        out_lines.append(stream_url)
-
-    OUTPUT_FILE.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
-    print(
-        f"Généré {OUTPUT_FILE} : {len(final_entries)} entrées retenues "
-        f"({ok_count} joignables, {dead_count} injoignables)."
-    )
-
-
-if __name__ == "__main__":
-    main()
+    for group_name, url in EXTRA_CATEGORY_SOURCES.items():
+        content = fetch_text(url)
+        for extinf, stream_url in parse_fixed_group_m3u(content, group_name):
+            if stream_url not in seen_urls:
+                seen_urls.add
