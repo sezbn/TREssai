@@ -8,16 +8,14 @@ from urllib.request import Request, urlopen
 SOURCES = {
     "FR": "https://iptv-org.github.io/iptv/countries/fr.m3u",
     "TR": "https://iptv-org.github.io/iptv/countries/tr.m3u",
+    "FRA_LANG": "https://iptv-org.github.io/iptv/languages/fra.m3u",
+    "TUR_LANG": "https://iptv-org.github.io/iptv/languages/tur.m3u",
 }
 
 GIST_M3U_SOURCES = {
     "Divertissement FR": (
         "https://gist.githubusercontent.com/zek/209bcd5888473014d4cc5d82390e7d56/raw"
     ),
-}
-
-VK_M3U_SOURCES = {
-    "Sport TR": "COLLEZ_ICI_LE_LIEN_M3U_SI_DISPONIBLE",
 }
 
 VOD_FILE = Path("vod_sources.json")
@@ -29,7 +27,6 @@ TIMEOUT_SECONDS = 3.0
 MAX_WORKERS = 24
 USER_AGENT = "Mozilla/5.0"
 
-# Vide : aucune exclusion particulière (Disney+ n'est pas filtré)
 EXCLUDED_KEYWORDS: tuple[str, ...] = ()
 
 THEME_MAP = {
@@ -272,9 +269,20 @@ def main() -> None:
     seen_urls: set[str] = set()
     raw_entries: list[tuple[str, str]] = []
 
-    for country_code, url in SOURCES.items():
+    for source_key, url in SOURCES.items():
         content = fetch_text(url)
-        for extinf, stream_url in parse_country_m3u(content, country_code):
+        if source_key == "FR":
+            entries = parse_country_m3u(content, "FR")
+        elif source_key == "TR":
+            entries = parse_country_m3u(content, "TR")
+        elif source_key == "FRA_LANG":
+            entries = parse_country_m3u(content, "FR")
+        elif source_key == "TUR_LANG":
+            entries = parse_country_m3u(content, "TR")
+        else:
+            entries = []
+
+        for extinf, stream_url in entries:
             if stream_url not in seen_urls:
                 seen_urls.add(stream_url)
                 raw_entries.append((extinf, stream_url))
