@@ -16,6 +16,10 @@ GIST_M3U_SOURCES = {
     ),
 }
 
+VK_M3U_SOURCES = {
+    "Sport TR": "COLLEZ_ICI_LE_LIEN_M3U_SI_DISPONIBLE",
+}
+
 VOD_FILE = Path("vod_sources.json")
 OUTPUT_FILE = Path("playlist_fr_tr.m3u")
 
