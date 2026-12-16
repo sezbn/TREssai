@@ -27,7 +27,13 @@ TIMEOUT_SECONDS = 3.0
 MAX_WORKERS = 24
 USER_AGENT = "Mozilla/5.0"
 
-EXCLUDED_KEYWORDS: tuple[str, ...] = ()
+# Flux incompatibles ou instables sur Smart IPTV (TV)
+SIPTV_INCOMPATIBLE_PATTERNS = (
+    "[geo-blocked]",
+    "[not 24/7]",
+    "[ads.",
+    "[cachebuster]",
+)
 
 THEME_MAP = {
     "entertainment": "Divertissement",
@@ -60,32 +66,41 @@ def normalize_group(raw_group: str, country_code: str) -> str:
     return f"{theme} {country_code}"
 
 
-def set_group_title(extinf: str, target_group: str) -> str:
-    match = re.search(r'group-title="([^"]*)"', extinf)
-    if match:
-        return re.sub(
+def clean_extinf_for_siptv(extinf: str, target_group: str) -> str:
+    # Met à jour ou ajoute group-title
+    if re.search(r'group-title="([^"]*)"', extinf):
+        extinf = re.sub(
             r'group-title="[^"]*"',
             f'group-title="{target_group}"',
             extinf,
             count=1,
         )
+    else:
+        parts = extinf.split(",", 1)
+        name = parts[1] if len(parts) > 1 else "Chaîne"
+        extinf = f'{parts[0]} group-title="{target_group}",{name}'
 
-    parts = extinf.split(",", 1)
-    name = parts[1] if len(parts) > 1 else "Chaîne"
-    return f'{parts[0]} group-title="{target_group}",{name}'
+    # Nettoie les annotations techniques entre crochets dans le nom affiché sur TV
+    if "," in extinf:
+        prefix, title = extinf.rsplit(",", 1)
+        clean_title = re.sub(r"\s*\[[^\]]*\]", "", title).strip()
+        extinf = f"{prefix},{clean_title}"
+
+    return extinf
 
 
-def is_excluded_channel(extinf: str, url: str) -> bool:
-    if not EXCLUDED_KEYWORDS:
-        return False
+def is_siptv_compatible(extinf: str, url: str) -> bool:
     haystack = f"{extinf} {url}".lower()
-    return any(keyword in haystack for keyword in EXCLUDED_KEYWORDS)
+    if any(pattern in haystack for pattern in SIPTV_INCOMPATIBLE_PATTERNS):
+        return False
+    # Smart IPTV gère mieux les flux HTTP/HTTPS standard (.m3u8, .ts, .mp4, /direct/, etc.)
+    return url.startswith(("http://", "https://"))
 
 
 def detect_fr_or_tr(
     extinf: str, url: str, fallback_country: str | None = None
 ) -> str | None:
-    if is_excluded_channel(extinf, url):
+    if not is_siptv_compatible(extinf, url):
         return None
 
     tvg_match = re.search(r'tvg-id="([^"]*)"', extinf, flags=re.IGNORECASE)
@@ -137,7 +152,7 @@ def parse_country_m3u(content: str, country_code: str) -> list[tuple[str, str]]:
                     match = re.search(r'group-title="([^"]*)"', line)
                     raw_group = match.group(1) if match else ""
                     target_group = normalize_group(raw_group, detected)
-                    extinf = set_group_title(line, target_group)
+                    extinf = clean_extinf_for_siptv(line, target_group)
                     entries.append((extinf, url))
                 i += 2
                 continue
@@ -146,7 +161,7 @@ def parse_country_m3u(content: str, country_code: str) -> list[tuple[str, str]]:
 
 
 def parse_filtered_m3u(
-    content: str, default_group: str, keep_existing_group: bool = False
+    content: str, default_group: str
 ) -> list[tuple[str, str]]:
     entries: list[tuple[str, str]] = []
     lines = [line.strip() for line in content.splitlines() if line.strip()]
@@ -158,12 +173,17 @@ def parse_filtered_m3u(
                 url = lines[i + 1]
                 detected = detect_fr_or_tr(line, url, fallback_country=None)
                 if detected:
-                    has_group = bool(re.search(r'group-title="([^"]+)"', line))
-                    extinf = (
-                        line
-                        if (keep_existing_group and has_group)
-                        else set_group_title(line, default_group)
-                    )
+                    match = re.search(r'group-title="([^"]+)"', line)
+                    if match:
+                        raw_group = match.group(1)
+                        target_group = (
+                            raw_group
+                            if raw_group.endswith((" FR", " TR"))
+                            else normalize_group(raw_group, detected)
+                        )
+                    else:
+                        target_group = default_group
+                    extinf = clean_extinf_for_siptv(line, target_group)
                     entries.append((extinf, url))
                 i += 2
                 continue
@@ -220,15 +240,7 @@ def is_stream_reachable(url: str, timeout: float = TIMEOUT_SECONDS) -> bool:
     return False
 
 
-def mark_offline(extinf: str) -> str:
-    if "," in extinf:
-        prefix, title = extinf.rsplit(",", 1)
-        if not title.lstrip().startswith("[OFFLINE]"):
-            return f"{prefix},[OFFLINE] {title.lstrip()}"
-    return extinf
-
-
-def filter_or_mark_entries(
+def filter_entries(
     entries: list[tuple[str, str]],
 ) -> tuple[list[tuple[str, str]], int, int]:
     if not CHECK_STREAMS or not entries:
@@ -253,14 +265,11 @@ def filter_or_mark_entries(
     dead_count = 0
 
     for idx, (extinf, url) in enumerate(entries):
-        is_ok = reachable_map.get(idx, False)
-        if is_ok:
+        if reachable_map.get(idx, False):
             ok_count += 1
             filtered.append((extinf, url))
         else:
             dead_count += 1
-            if not SKIP_DEAD:
-                filtered.append((mark_offline(extinf), url))
 
     return filtered, ok_count, dead_count
 
@@ -271,18 +280,8 @@ def main() -> None:
 
     for source_key, url in SOURCES.items():
         content = fetch_text(url)
-        if source_key == "FR":
-            entries = parse_country_m3u(content, "FR")
-        elif source_key == "TR":
-            entries = parse_country_m3u(content, "TR")
-        elif source_key == "FRA_LANG":
-            entries = parse_country_m3u(content, "FR")
-        elif source_key == "TUR_LANG":
-            entries = parse_country_m3u(content, "TR")
-        else:
-            entries = []
-
-        for extinf, stream_url in entries:
+        country = "FR" if source_key in {"FR", "FRA_LANG"} else "TR"
+        for extinf, stream_url in parse_country_m3u(content, country):
             if stream_url not in seen_urls:
                 seen_urls.add(stream_url)
                 raw_entries.append((extinf, stream_url))
@@ -293,9 +292,7 @@ def main() -> None:
         except (HTTPError, URLError, TimeoutError, OSError) as err:
             print(f"Avertissement : impossible de charger le Gist ({err})")
             continue
-        for extinf, stream_url in parse_filtered_m3u(
-            content, default_group, keep_existing_group=True
-        ):
+        for extinf, stream_url in parse_filtered_m3u(content, default_group):
             if stream_url not in seen_urls:
                 seen_urls.add(stream_url)
                 raw_entries.append((extinf, stream_url))
@@ -305,7 +302,7 @@ def main() -> None:
             seen_urls.add(vod_url)
             raw_entries.append((extinf, vod_url))
 
-    final_entries, ok_count, dead_count = filter_or_mark_entries(raw_entries)
+    final_entries, ok_count, dead_count = filter_entries(raw_entries)
 
     out_lines = ["#EXTM3U"]
     for extinf, stream_url in final_entries:
