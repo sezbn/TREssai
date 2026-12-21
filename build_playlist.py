@@ -19,6 +19,9 @@ EXTRA_M3U_SOURCES = {
         "https://gist.githubusercontent.com/zek/209bcd5888473014d4cc5d82390e7d56/raw"
     ),
     "IPTV Finder": "https://www.free-codecs.com/app/iptv-finder/playlist/",
+    "Turquie Extra": (
+        "https://raw.githubusercontent.com/nylmz/iptv_tum_kanallar/main/iptv_tum_kanallar.m3u"
+    ),
 }
 
 VOD_FILE = Path("vod_sources.json")
@@ -304,11 +307,7 @@ def main() -> None:
             continue
         country = "FR" if source_key in {"FR", "FRA_LANG"} else "TR"
         for extinf, stream_url in parse_country_m3u(content, country):
-            if stream_url not in seen_urls:
-                seen_urls.add(stream_url)
-                raw_entries.append((extinf, stream_url))
-
-    # 2. Sources externes (Gist + free-codecs IPTV Finder)
+    # 2. Sources externes (Gist + free-codecs IPTV Finder + Turquie Extra)
     for source_name, url in EXTRA_M3U_SOURCES.items():
         try:
             content = fetch_text(url)
@@ -318,7 +317,12 @@ def main() -> None:
             )
             continue
 
-        parsed = parse_filtered_m3u(content, source_name)
+        # Utilise le fallback TR pour la source dédiée aux chaînes turques
+        if source_name == "Turquie Extra":
+            parsed = parse_country_m3u(content, "TR")
+        else:
+            parsed = parse_filtered_m3u(content, source_name)
+
         print(
             f"Source {source_name} : {len(parsed)} chaînes FR/TR trouvées."
         )
