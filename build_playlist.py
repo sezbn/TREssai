@@ -384,16 +384,25 @@ def filter_entries(
     return filtered, failed_entries, ok_count, dead_count
 
 
-def write_failed_report(failed_entries: list[tuple[str, str]]) -> None:
-    """Enregistre un rapport détaillé des chaînes ayant échoué au test."""
+def write_failed_report(
+    failed_entries: list[tuple[str, str]], ok_count: int
+) -> None:
+    """Enregistre le nombre de chaînes joignables et la liste des échecs."""
     fr_failed = sum(1 for extinf, _ in failed_entries if ' FR"' in extinf)
     tr_failed = sum(1 for extinf, _ in failed_entries if ' TR"' in extinf)
 
     lines = [
-        "=== RAPPORT DES CHAÎNES ÉCHOUÉES ===",
-        f"Total échouées : {len(failed_entries)} ({fr_failed} FR, {tr_failed} TR)",
+        "=== RAPPORT DES CHAÎNES ===",
+        f"Chaînes fonctionnelles : {ok_count}",
+        (
+            f"Chaînes en échec : {len(failed_entries)} "
+            f"({fr_failed} FR, {tr_failed} TR)"
+        ),
         "",
+        "=== LISTE DES CHAÎNES EN ÉCHEC ===",
     ]
+    if not failed_entries:
+        lines.append("Aucune chaîne en échec.")
     for extinf, url in failed_entries:
         name = extinf.rsplit(",", 1)[1].strip() if "," in extinf else "Chaîne inconnue"
         group_match = re.search(r'group-title="([^"]*)"', extinf)
@@ -487,7 +496,7 @@ def main() -> None:
     fr_failed = sum(1 for extinf, _ in failed_entries if ' FR"' in extinf)
     tr_failed = sum(1 for extinf, _ in failed_entries if ' TR"' in extinf)
 
-    write_failed_report(failed_entries)
+    write_failed_report(failed_entries, ok_count)
 
     if not final_entries:
         print(
