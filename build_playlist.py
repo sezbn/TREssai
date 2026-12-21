@@ -489,6 +489,17 @@ def main() -> None:
 
     write_failed_report(failed_entries)
 
+    if not final_entries:
+        print(
+            "Aucune chaîne joignable détectée : "
+            f"{OUTPUT_FILE} est conservé sans modification."
+        )
+        print(
+            f"Rapport des échecs ({FAILED_REPORT_FILE}) : {dead_count} chaînes échouées "
+            f"({fr_failed} FR, {tr_failed} TR)."
+        )
+        return
+
     out_lines = ["#EXTM3U"]
     for extinf, stream_url in final_entries:
         out_lines.append(extinf)

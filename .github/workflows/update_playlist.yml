@@ -21,7 +21,16 @@ jobs:
           python-version: "3.11"
 
       - name: Build playlist and failure report
+        id: build
+        continue-on-error: true
         run: python build_playlist.py
+
+      - name: Ensure failure report exists
+        if: always()
+        run: |
+          if [ ! -f rapport_echecs.txt ]; then
+            printf '=== RAPPORT DES CHAÎNES ÉCHOUÉES ===\nAucune chaîne collectée ou erreur pendant la génération.\n' > rapport_echecs.txt
+          fi
 
       - name: Upload failure report artifact
         if: always()
@@ -29,9 +38,12 @@ jobs:
         with:
           name: rapport-echecs
           path: rapport_echecs.txt
-          if-no-files-found: ignore
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 7
 
       - name: Commit and push updated playlist
+        if: steps.build.outcome == 'success'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
