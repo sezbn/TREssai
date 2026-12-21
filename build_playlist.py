@@ -307,6 +307,10 @@ def main() -> None:
             continue
         country = "FR" if source_key in {"FR", "FRA_LANG"} else "TR"
         for extinf, stream_url in parse_country_m3u(content, country):
+            if stream_url not in seen_urls:
+                seen_urls.add(stream_url)
+                raw_entries.append((extinf, stream_url))
+
     # 2. Sources externes (Gist + free-codecs IPTV Finder + Turquie Extra)
     for source_name, url in EXTRA_M3U_SOURCES.items():
         try:
