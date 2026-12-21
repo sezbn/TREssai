@@ -1,42 +1,42 @@
 name: Update FR/TR Playlist
 
 on:
-schedule:
-- cron: "0 */12 * * *"
-workflow_dispatch:
+  schedule:
+    - cron: "0 */12 * * *"
+  workflow_dispatch:
 
 permissions:
-contents: write
+  contents: write
 
 jobs:
-build:
-runs-on: ubuntu-latest
-steps:
-- name: Checkout repository
-uses: actions/checkout@v4
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-  - name: Set up Python
-    uses: actions/setup-python@v5
-    with:
-      python-version: "3.11"
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
 
-  - name: Build playlist and failure report
-    run: python build_playlist.py
+      - name: Build playlist and failure report
+        run: python build_playlist.py
 
-  - name: Upload failure report artifact
-    if: always()
-    uses: actions/upload-artifact@v4
-    with:
-      name: rapport-echecs
-      path: rapport_echecs.txt
-      if-no-files-found: ignore
+      - name: Upload failure report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rapport-echecs
+          path: rapport_echecs.txt
+          if-no-files-found: ignore
 
-  - name: Commit and push updated playlist
-    run: |
-      git config user.name "github-actions[bot]"
-      git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-      git add playlist_fr_tr.m3u
-      if ! git diff --staged --quiet; then
-        git commit -m "chore: update FR/TR playlist"
-        git push
-      fi
+      - name: Commit and push updated playlist
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add playlist_fr_tr.m3u
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: update FR/TR playlist"
+            git push
+          fi
