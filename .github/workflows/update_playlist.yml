@@ -20,6 +20,9 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Clear previous report
+        run: rm -f rapport_echecs.txt
+
       - name: Build playlist and failure report
         id: build
         continue-on-error: true
@@ -29,26 +32,35 @@ jobs:
         if: always()
         run: |
           if [ ! -f rapport_echecs.txt ]; then
-            printf '=== RAPPORT DES CHAÎNES ÉCHOUÉES ===\nAucune chaîne collectée ou erreur pendant la génération.\n' > rapport_echecs.txt
+            printf '=== RAPPORT DES CHAÎNES ===\nRésultat indisponible : aucune chaîne collectée ou erreur pendant la génération.\n' > rapport_echecs.txt
           fi
 
-      - name: Upload failure report artifact
+      - name: Add report to workflow summary
+        if: always()
+        run: cat rapport_echecs.txt >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload channel report artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: rapport-echecs
+          name: rapport-chaines
           path: rapport_echecs.txt
           if-no-files-found: warn
           overwrite: true
           retention-days: 7
 
-      - name: Commit and push updated playlist
-        if: steps.build.outcome == 'success'
+      - name: Commit and push updated playlist and report
+        if: always()
+        env:
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add playlist_fr_tr.m3u
+          git add rapport_echecs.txt
+          if [ "$BUILD_OUTCOME" = "success" ]; then
+            git add playlist_fr_tr.m3u
+          fi
           if ! git diff --staged --quiet; then
-            git commit -m "chore: update FR/TR playlist"
+            git commit -m "chore: update FR/TR playlist report"
             git push
           fi
