@@ -24,6 +24,19 @@ EXTRA_M3U_SOURCES = {
     ),
 }
 
+# Sources JSON externes (ex: dépôt Oktay2617/gunestv)
+EXTRA_JSON_SOURCES = {
+    "GunesTV Turkey 1": (
+        "https://raw.githubusercontent.com/Oktay2617/gunestv/main/channels_turkey.json"
+    ),
+    "GunesTV Turkey 2": (
+        "https://raw.githubusercontent.com/Oktay2617/gunestv/main/channels_turkey2.json"
+    ),
+    "GunesTV Live": (
+        "https://raw.githubusercontent.com/Oktay2617/gunestv/main/live.json"
+    ),
+}
+
 VOD_FILE = Path("vod_sources.json")
 OUTPUT_FILE = Path("playlist_fr_tr.m3u")
 FAILED_REPORT_FILE = Path("rapport_echecs.txt")
@@ -202,6 +215,80 @@ def parse_filtered_m3u(
     return entries
 
 
+def parse_json_channels(
+    content: str, fallback_country: str = "TR", default_group: str = "Généraliste"
+) -> list[tuple[str, str]]:
+    """Parse une source JSON (liste ou dict imbriqué) en entrées #EXTINF compatibles."""
+    try:
+        data = json.loads(content)
+    except json.JSONDecodeError as err:
+        print(f"Avertissement : JSON invalide ({err})")
+        return []
+
+    # Parcourt récursivement les listes et dictionnaires pour trouver les objets chaîne
+    items: list[dict] = []
+
+    def collect(node: object) -> None:
+        if isinstance(node, list):
+            for elem in node:
+                collect(elem)
+        elif isinstance(node, dict):
+            if any(k in node for k in ("url", "stream_url", "link", "src")):
+                items.append(node)
+            else:
+                for val in node.values():
+                    collect(val)
+
+    collect(data)
+
+    entries: list[tuple[str, str]] = []
+    for item in items:
+        url = str(
+            item.get("url")
+            or item.get("stream_url")
+            or item.get("link")
+            or item.get("src")
+            or ""
+        ).strip()
+        if not url.startswith(("http://", "https://")):
+            continue
+
+        name = str(
+            item.get("name")
+            or item.get("title")
+            or item.get("channel_name")
+            or "Chaîne"
+        ).strip()
+        logo = str(
+            item.get("logo")
+            or item.get("tvg_logo")
+            or item.get("icon")
+            or item.get("image")
+            or ""
+        ).strip()
+        raw_group = str(
+            item.get("group")
+            or item.get("category")
+            or item.get("group-title")
+            or default_group
+        ).strip()
+
+        logo_attr = f' tvg-logo="{logo}"' if logo else ""
+        extinf = f'#EXTINF:-1{logo_attr} group-title="{raw_group}",{name}'
+
+        detected = detect_fr_or_tr(extinf, url, fallback_country=fallback_country)
+        if detected:
+            target_group = (
+                raw_group
+                if raw_group.endswith((" FR", " TR"))
+                else normalize_group(raw_group, detected)
+            )
+            extinf = clean_extinf_for_siptv(extinf, target_group)
+            entries.append((extinf, url))
+
+    return entries
+
+
 def load_vod_entries() -> list[tuple[str, str]]:
     """Charge les entrées VOD locales depuis vod_sources.json si présent."""
     if not VOD_FILE.exists():
@@ -343,8 +430,8 @@ def main() -> None:
             )
             continue
 
-        # Utilise le fallback TR pour la source dédiée aux chaînes turques
-        if source_name == "Turquie Extra":
+        # Utilise le fallback TR pour les sources dédiées aux chaînes turques
+        if source_name in {"Turquie Extra", "GunesTV"}:
             parsed = parse_country_m3u(content, "TR")
         else:
             parsed = parse_filtered_m3u(content, source_name)
@@ -358,6 +445,29 @@ def main() -> None:
 
         print(
             f"Source {source_name} : {len(parsed)} chaînes FR/TR trouvées, "
+            f"{added_count} nouvelles ajoutées avant test de connexion."
+        )
+
+    # 2b. Sources JSON externes (Oktay2617/gunestv)
+    for source_name, url in EXTRA_JSON_SOURCES.items():
+        try:
+            content = fetch_text(url)
+        except (HTTPError, URLError, TimeoutError, OSError) as err:
+            print(
+                f"Avertissement : impossible de charger {source_name} ({err})"
+            )
+            continue
+
+        parsed = parse_json_channels(content, fallback_country="TR")
+        added_count = 0
+        for extinf, stream_url in parsed:
+            if stream_url not in seen_urls:
+                seen_urls.add(stream_url)
+                raw_entries.append((extinf, stream_url))
+                added_count += 1
+
+        print(
+            f"Source JSON {source_name} : {len(parsed)} chaînes trouvées, "
             f"{added_count} nouvelles ajoutées avant test de connexion."
         )
 
