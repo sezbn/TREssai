@@ -26,10 +26,11 @@ EXTRA_M3U_SOURCES = {
 
 VOD_FILE = Path("vod_sources.json")
 OUTPUT_FILE = Path("playlist_fr_tr.m3u")
+FAILED_REPORT_FILE = Path("rapport_echecs.txt")
 
 CHECK_STREAMS = True
 SKIP_DEAD = True
-TIMEOUT_SECONDS = 3.0
+TIMEOUT_SECONDS = 5.0
 MAX_WORKERS = 24
 USER_AGENT = "Mozilla/5.0"
 
@@ -259,10 +260,10 @@ def is_stream_reachable(url: str, timeout: float = TIMEOUT_SECONDS) -> bool:
 
 def filter_entries(
     entries: list[tuple[str, str]],
-) -> tuple[list[tuple[str, str]], int, int]:
-    """Vérifie en parallèle les flux et ne garde que ceux qui répondent."""
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]], int, int]:
+    """Vérifie en parallèle les flux et retourne les chaînes valides et échouées."""
     if not CHECK_STREAMS or not entries:
-        return entries, len(entries), 0
+        return entries, [], len(entries), 0
 
     reachable_map: dict[int, bool] = {}
 
@@ -279,6 +280,7 @@ def filter_entries(
                 reachable_map[idx] = False
 
     filtered: list[tuple[str, str]] = []
+    failed_entries: list[tuple[str, str]] = []
     ok_count = 0
     dead_count = 0
 
@@ -288,10 +290,30 @@ def filter_entries(
             filtered.append((extinf, url))
         else:
             dead_count += 1
+            failed_entries.append((extinf, url))
             if not SKIP_DEAD:
                 filtered.append((extinf, url))
 
-    return filtered, ok_count, dead_count
+    return filtered, failed_entries, ok_count, dead_count
+
+
+def write_failed_report(failed_entries: list[tuple[str, str]]) -> None:
+    """Enregistre un rapport détaillé des chaînes ayant échoué au test."""
+    fr_failed = sum(1 for extinf, _ in failed_entries if ' FR"' in extinf)
+    tr_failed = sum(1 for extinf, _ in failed_entries if ' TR"' in extinf)
+
+    lines = [
+        "=== RAPPORT DES CHAÎNES ÉCHOUÉES ===",
+        f"Total échouées : {len(failed_entries)} ({fr_failed} FR, {tr_failed} TR)",
+        "",
+    ]
+    for extinf, url in failed_entries:
+        name = extinf.rsplit(",", 1)[1].strip() if "," in extinf else "Chaîne inconnue"
+        group_match = re.search(r'group-title="([^"]*)"', extinf)
+        group = group_match.group(1) if group_match else "Sans groupe"
+        lines.append(f"[{group}] {name} -> {url}")
+
+    FAILED_REPORT_FILE.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def main() -> None:
@@ -327,13 +349,17 @@ def main() -> None:
         else:
             parsed = parse_filtered_m3u(content, source_name)
 
-        print(
-            f"Source {source_name} : {len(parsed)} chaînes FR/TR trouvées."
-        )
+        added_count = 0
         for extinf, stream_url in parsed:
             if stream_url not in seen_urls:
                 seen_urls.add(stream_url)
                 raw_entries.append((extinf, stream_url))
+                added_count += 1
+
+        print(
+            f"Source {source_name} : {len(parsed)} chaînes FR/TR trouvées, "
+            f"{added_count} nouvelles ajoutées avant test de connexion."
+        )
 
     # 3. Entrées VOD locales
     for extinf, vod_url in load_vod_entries():
@@ -341,7 +367,17 @@ def main() -> None:
             seen_urls.add(vod_url)
             raw_entries.append((extinf, vod_url))
 
-    final_entries, ok_count, dead_count = filter_entries(raw_entries)
+    print(f"Total brut collecté (avant test de connexion) : {len(raw_entries)} chaînes.")
+
+    final_entries, failed_entries, ok_count, dead_count = filter_entries(raw_entries)
+
+    fr_count = sum(1 for extinf, _ in final_entries if ' FR"' in extinf)
+    tr_count = sum(1 for extinf, _ in final_entries if ' TR"' in extinf)
+
+    fr_failed = sum(1 for extinf, _ in failed_entries if ' FR"' in extinf)
+    tr_failed = sum(1 for extinf, _ in failed_entries if ' TR"' in extinf)
+
+    write_failed_report(failed_entries)
 
     out_lines = ["#EXTM3U"]
     for extinf, stream_url in final_entries:
@@ -350,8 +386,12 @@ def main() -> None:
 
     OUTPUT_FILE.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
     print(
-        f"Généré {OUTPUT_FILE} : {len(final_entries)} entrées retenues "
-        f"({ok_count} joignables, {dead_count} injoignables)."
+        f"Généré {OUTPUT_FILE} : {len(final_entries)} chaînes au total "
+        f"({fr_count} FR, {tr_count} TR | {ok_count} joignables)."
+    )
+    print(
+        f"Rapport des échecs ({FAILED_REPORT_FILE}) : {dead_count} chaînes échouées "
+        f"({fr_failed} FR, {tr_failed} TR)."
     )
 
 
