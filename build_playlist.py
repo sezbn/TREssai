@@ -5,6 +5,7 @@ import re
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+# Sources principales iptv-org (par pays et par langue)
 SOURCES = {
     "FR": "https://iptv-org.github.io/iptv/countries/fr.m3u",
     "TR": "https://iptv-org.github.io/iptv/countries/tr.m3u",
@@ -12,10 +13,12 @@ SOURCES = {
     "TUR_LANG": "https://iptv-org.github.io/iptv/languages/tur.m3u",
 }
 
-GIST_M3U_SOURCES = {
+# Sources M3U externes supplémentaires (Gist, Free-Codecs, etc.)
+EXTRA_M3U_SOURCES = {
     "Divertissement FR": (
         "https://gist.githubusercontent.com/zek/209bcd5888473014d4cc5d82390e7d56/raw"
     ),
+    "IPTV Finder": "https://www.free-codecs.com/app/iptv-finder/playlist/",
 }
 
 VOD_FILE = Path("vod_sources.json")
@@ -27,7 +30,7 @@ TIMEOUT_SECONDS = 3.0
 MAX_WORKERS = 24
 USER_AGENT = "Mozilla/5.0"
 
-# Flux incompatibles ou instables sur Smart IPTV (TV)
+# Motifs incompatibles ou instables sur Smart IPTV (TV)
 SIPTV_INCOMPATIBLE_PATTERNS = (
     "[geo-blocked]",
     "[not 24/7]",
@@ -55,19 +58,21 @@ THEME_MAP = {
 
 
 def fetch_text(url: str) -> str:
+    """Télécharge le contenu texte d'une URL avec un User-Agent standard."""
     req = Request(url, headers={"User-Agent": USER_AGENT})
     with urlopen(req, timeout=20) as resp:
         return resp.read().decode("utf-8", errors="replace")
 
 
 def normalize_group(raw_group: str, country_code: str) -> str:
+    """Normalise le nom de groupe au format 'Thème FR' ou 'Thème TR'."""
     first_cat = raw_group.split(";")[0].strip().lower()
     theme = THEME_MAP.get(first_cat, "Généraliste")
     return f"{theme} {country_code}"
 
 
 def clean_extinf_for_siptv(extinf: str, target_group: str) -> str:
-    # Met à jour ou ajoute group-title
+    """Met à jour group-title et nettoie les mentions techniques entre crochets."""
     if re.search(r'group-title="([^"]*)"', extinf):
         extinf = re.sub(
             r'group-title="[^"]*"',
@@ -80,7 +85,6 @@ def clean_extinf_for_siptv(extinf: str, target_group: str) -> str:
         name = parts[1] if len(parts) > 1 else "Chaîne"
         extinf = f'{parts[0]} group-title="{target_group}",{name}'
 
-    # Nettoie les annotations techniques entre crochets dans le nom affiché sur TV
     if "," in extinf:
         prefix, title = extinf.rsplit(",", 1)
         clean_title = re.sub(r"\s*\[[^\]]*\]", "", title).strip()
@@ -90,16 +94,17 @@ def clean_extinf_for_siptv(extinf: str, target_group: str) -> str:
 
 
 def is_siptv_compatible(extinf: str, url: str) -> bool:
+    """Vérifie que l'entrée est compatible avec Smart IPTV."""
     haystack = f"{extinf} {url}".lower()
     if any(pattern in haystack for pattern in SIPTV_INCOMPATIBLE_PATTERNS):
         return False
-    # Smart IPTV gère mieux les flux HTTP/HTTPS standard (.m3u8, .ts, .mp4, /direct/, etc.)
     return url.startswith(("http://", "https://"))
 
 
 def detect_fr_or_tr(
     extinf: str, url: str, fallback_country: str | None = None
 ) -> str | None:
+    """Détecte si une chaîne est française (FR) ou turque (TR)."""
     if not is_siptv_compatible(extinf, url):
         return None
 
@@ -137,6 +142,7 @@ def detect_fr_or_tr(
 
 
 def parse_country_m3u(content: str, country_code: str) -> list[tuple[str, str]]:
+    """Parse une playlist M3U de pays/langue avec normalisation du groupe."""
     entries: list[tuple[str, str]] = []
     lines = [line.strip() for line in content.splitlines() if line.strip()]
     i = 0
@@ -163,6 +169,7 @@ def parse_country_m3u(content: str, country_code: str) -> list[tuple[str, str]]:
 def parse_filtered_m3u(
     content: str, default_group: str
 ) -> list[tuple[str, str]]:
+    """Parse une source M3U externe en ne gardant que les chaînes FR et TR."""
     entries: list[tuple[str, str]] = []
     lines = [line.strip() for line in content.splitlines() if line.strip()]
     i = 0
@@ -182,7 +189,7 @@ def parse_filtered_m3u(
                             else normalize_group(raw_group, detected)
                         )
                     else:
-                        target_group = default_group
+                        target_group = f"{default_group} {detected}"
                     extinf = clean_extinf_for_siptv(line, target_group)
                     entries.append((extinf, url))
                 i += 2
@@ -192,9 +199,15 @@ def parse_filtered_m3u(
 
 
 def load_vod_entries() -> list[tuple[str, str]]:
+    """Charge les entrées VOD locales depuis vod_sources.json si présent."""
     if not VOD_FILE.exists():
         return []
-    data = json.loads(VOD_FILE.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(VOD_FILE.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as err:
+        print(f"Avertissement : impossible de lire {VOD_FILE} ({err})")
+        return []
+
     vod_entries: list[tuple[str, str]] = []
     for item in data:
         name = item.get("name", "VOD")
@@ -210,6 +223,7 @@ def load_vod_entries() -> list[tuple[str, str]]:
 
 
 def is_stream_reachable(url: str, timeout: float = TIMEOUT_SECONDS) -> bool:
+    """Teste rapidement si un flux vidéo répond avec un code HTTP 2xx/3xx."""
     if not url.startswith(("http://", "https://")):
         return False
 
@@ -243,6 +257,7 @@ def is_stream_reachable(url: str, timeout: float = TIMEOUT_SECONDS) -> bool:
 def filter_entries(
     entries: list[tuple[str, str]],
 ) -> tuple[list[tuple[str, str]], int, int]:
+    """Vérifie en parallèle les flux et ne garde que ceux qui répondent."""
     if not CHECK_STREAMS or not entries:
         return entries, len(entries), 0
 
@@ -270,6 +285,8 @@ def filter_entries(
             filtered.append((extinf, url))
         else:
             dead_count += 1
+            if not SKIP_DEAD:
+                filtered.append((extinf, url))
 
     return filtered, ok_count, dead_count
 
@@ -278,25 +295,39 @@ def main() -> None:
     seen_urls: set[str] = set()
     raw_entries: list[tuple[str, str]] = []
 
+    # 1. Sources principales iptv-org (FR / TR)
     for source_key, url in SOURCES.items():
-        content = fetch_text(url)
+        try:
+            content = fetch_text(url)
+        except (HTTPError, URLError, TimeoutError, OSError) as err:
+            print(f"Avertissement : impossible de charger {source_key} ({err})")
+            continue
         country = "FR" if source_key in {"FR", "FRA_LANG"} else "TR"
         for extinf, stream_url in parse_country_m3u(content, country):
             if stream_url not in seen_urls:
                 seen_urls.add(stream_url)
                 raw_entries.append((extinf, stream_url))
 
-    for default_group, url in GIST_M3U_SOURCES.items():
+    # 2. Sources externes (Gist + free-codecs IPTV Finder)
+    for source_name, url in EXTRA_M3U_SOURCES.items():
         try:
             content = fetch_text(url)
         except (HTTPError, URLError, TimeoutError, OSError) as err:
-            print(f"Avertissement : impossible de charger le Gist ({err})")
+            print(
+                f"Avertissement : impossible de charger {source_name} ({err})"
+            )
             continue
-        for extinf, stream_url in parse_filtered_m3u(content, default_group):
+
+        parsed = parse_filtered_m3u(content, source_name)
+        print(
+            f"Source {source_name} : {len(parsed)} chaînes FR/TR trouvées."
+        )
+        for extinf, stream_url in parsed:
             if stream_url not in seen_urls:
                 seen_urls.add(stream_url)
                 raw_entries.append((extinf, stream_url))
 
+    # 3. Entrées VOD locales
     for extinf, vod_url in load_vod_entries():
         if vod_url not in seen_urls:
             seen_urls.add(vod_url)
