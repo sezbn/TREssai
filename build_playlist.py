@@ -13,12 +13,18 @@ SOURCES = {
     "TUR_LANG": "https://iptv-org.github.io/iptv/languages/tur.m3u",
 }
 
-# Sources M3U externes supplémentaires (Gist, Free-Codecs, etc.)
+# Sources M3U externes supplémentaires
 EXTRA_M3U_SOURCES = {
     "Divertissement FR": (
         "https://gist.githubusercontent.com/zek/209bcd5888473014d4cc5d82390e7d56/raw"
     ),
     "IPTV Finder": "https://www.free-codecs.com/app/iptv-finder/playlist/",
+    "France agrégée": (
+        "https://raw.githubusercontent.com/Emellane/jellyfin-iptv-fr/main/sortie/merged.m3u"
+    ),
+    "Turquie officielle vérifiée": (
+        "https://raw.githubusercontent.com/Demirocak1/turkiye-tv-playlist/main/public/turkiye-tv.m3u"
+    ),
     "Turquie Extra": (
         "https://raw.githubusercontent.com/nylmz/iptv_tum_kanallar/main/iptv_tum_kanallar.m3u"
     ),
@@ -420,7 +426,7 @@ def main() -> None:
                 seen_urls.add(stream_url)
                 raw_entries.append((extinf, stream_url))
 
-    # 2. Sources externes (Gist + free-codecs IPTV Finder + Turquie Extra)
+    # 2. Sources M3U externes
     for source_name, url in EXTRA_M3U_SOURCES.items():
         try:
             content = fetch_text(url)
@@ -431,7 +437,7 @@ def main() -> None:
             continue
 
         # Utilise le fallback TR pour les sources dédiées aux chaînes turques
-        if source_name in {"Turquie Extra", "GunesTV"}:
+        if source_name in {"Turquie Extra", "Turquie officielle vérifiée"}:
             parsed = parse_country_m3u(content, "TR")
         else:
             parsed = parse_filtered_m3u(content, source_name)
