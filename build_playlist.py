@@ -47,13 +47,20 @@ TIMEOUT_SECONDS = 5.0
 MAX_WORKERS = 24
 USER_AGENT = "Mozilla/5.0"
 
-# Motifs incompatibles ou instables sur Smart IPTV (TV)
+# Motifs incompatibles, instables ou exclus sur Smart IPTV (TV)
 SIPTV_INCOMPATIBLE_PATTERNS = (
     "[geo-blocked]",
     "[not 24/7]",
     "[ads.",
     "[cachebuster]",
+    "disney+",
+    "disney plus",
 )
+
+URL_KEYS = ("url", "stream_url", "link", "src", "m3u8", "hls", "video_url")
+NAME_KEYS = ("name", "title", "channel_name", "label")
+LOGO_KEYS = ("logo", "tvg_logo", "icon", "poster", "image")
+GROUP_KEYS = ("group", "group-title", "category", "genre", "type")
 
 THEME_MAP = {
     "entertainment": "Divertissement",
@@ -83,7 +90,10 @@ def fetch_text(url: str) -> str:
 
 def normalize_group(raw_group: str, country_code: str) -> str:
     """Normalise le nom de groupe au format 'Thème FR' ou 'Thème TR'."""
-    first_cat = raw_group.split(";")[0].strip().lower()
+    cleaned = raw_group.strip()
+    if cleaned.endswith((" FR", " TR")):
+        return cleaned
+    first_cat = cleaned.split(";")[0].strip().lower()
     theme = THEME_MAP.get(first_cat, "Généraliste")
     return f"{theme} {country_code}"
 
@@ -111,7 +121,7 @@ def clean_extinf_for_siptv(extinf: str, target_group: str) -> str:
 
 
 def is_siptv_compatible(extinf: str, url: str) -> bool:
-    """Vérifie que l'entrée est compatible avec Smart IPTV."""
+    """Vérifie que l'entrée est compatible avec Smart IPTV et exclut Disney+."""
     haystack = f"{extinf} {url}".lower()
     if any(pattern in haystack for pattern in SIPTV_INCOMPATIBLE_PATTERNS):
         return False
@@ -158,6 +168,14 @@ def detect_fr_or_tr(
     return None
 
 
+def _first_str(item: dict, keys: tuple[str, ...], default: str = "") -> str:
+    for key in keys:
+        val = item.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return default
+
+
 def parse_country_m3u(content: str, country_code: str) -> list[tuple[str, str]]:
     """Parse une playlist M3U de pays/langue avec normalisation du groupe."""
     entries: list[tuple[str, str]] = []
@@ -165,52 +183,39 @@ def parse_country_m3u(content: str, country_code: str) -> list[tuple[str, str]]:
     i = 0
     while i < len(lines):
         line = lines[i]
-        if line.startswith("#EXTINF:"):
-            if i + 1 < len(lines) and not lines[i + 1].startswith("#"):
-                url = lines[i + 1]
-                detected = detect_fr_or_tr(
-                    line, url, fallback_country=country_code
-                )
-                if detected:
-                    match = re.search(r'group-title="([^"]*)"', line)
-                    raw_group = match.group(1) if match else ""
-                    target_group = normalize_group(raw_group, detected)
-                    extinf = clean_extinf_for_siptv(line, target_group)
-                    entries.append((extinf, url))
-                i += 2
-                continue
+        if line.startswith("#EXTINF:") and i + 1 < len(lines) and not lines[i + 1].startswith("#"):
+            url = lines[i + 1]
+            detected = detect_fr_or_tr(line, url, fallback_country=country_code)
+            if detected:
+                match = re.search(r'group-title="([^"]*)"', line)
+                raw_group = match.group(1) if match else ""
+                target_group = normalize_group(raw_group, detected)
+                extinf = clean_extinf_for_siptv(line, target_group)
+                entries.append((extinf, url))
+            i += 2
+            continue
         i += 1
     return entries
 
 
-def parse_filtered_m3u(
-    content: str, default_group: str
-) -> list[tuple[str, str]]:
+def parse_filtered_m3u(content: str, default_group: str) -> list[tuple[str, str]]:
     """Parse une source M3U externe en ne gardant que les chaînes FR et TR."""
     entries: list[tuple[str, str]] = []
     lines = [line.strip() for line in content.splitlines() if line.strip()]
     i = 0
     while i < len(lines):
         line = lines[i]
-        if line.startswith("#EXTINF:"):
-            if i + 1 < len(lines) and not lines[i + 1].startswith("#"):
-                url = lines[i + 1]
-                detected = detect_fr_or_tr(line, url, fallback_country=None)
-                if detected:
-                    match = re.search(r'group-title="([^"]+)"', line)
-                    if match:
-                        raw_group = match.group(1)
-                        target_group = (
-                            raw_group
-                            if raw_group.endswith((" FR", " TR"))
-                            else normalize_group(raw_group, detected)
-                        )
-                    else:
-                        target_group = f"{default_group} {detected}"
-                    extinf = clean_extinf_for_siptv(line, target_group)
-                    entries.append((extinf, url))
-                i += 2
-                continue
+        if line.startswith("#EXTINF:") and i + 1 < len(lines) and not lines[i + 1].startswith("#"):
+            url = lines[i + 1]
+            detected = detect_fr_or_tr(line, url, fallback_country=None)
+            if detected:
+                match = re.search(r'group-title="([^"]+)"', line)
+                raw_group = match.group(1) if match else f"{default_group} {detected}"
+                target_group = normalize_group(raw_group, detected)
+                extinf = clean_extinf_for_siptv(line, target_group)
+                entries.append((extinf, url))
+            i += 2
+            continue
         i += 1
     return entries
 
@@ -225,7 +230,6 @@ def parse_json_channels(
         print(f"Avertissement : JSON invalide ({err})")
         return []
 
-    # Parcourt récursivement les listes et dictionnaires pour trouver les objets chaîne
     items: list[dict] = []
 
     def collect(node: object) -> None:
@@ -233,56 +237,30 @@ def parse_json_channels(
             for elem in node:
                 collect(elem)
         elif isinstance(node, dict):
-            if any(k in node for k in ("url", "stream_url", "link", "src")):
+            if any(k in node for k in URL_KEYS):
                 items.append(node)
-            else:
-                for val in node.values():
+            for val in node.values():
+                if isinstance(val, (dict, list)):
                     collect(val)
 
     collect(data)
 
     entries: list[tuple[str, str]] = []
     for item in items:
-        url = str(
-            item.get("url")
-            or item.get("stream_url")
-            or item.get("link")
-            or item.get("src")
-            or ""
-        ).strip()
+        url = _first_str(item, URL_KEYS)
         if not url.startswith(("http://", "https://")):
             continue
 
-        name = str(
-            item.get("name")
-            or item.get("title")
-            or item.get("channel_name")
-            or "Chaîne"
-        ).strip()
-        logo = str(
-            item.get("logo")
-            or item.get("tvg_logo")
-            or item.get("icon")
-            or item.get("image")
-            or ""
-        ).strip()
-        raw_group = str(
-            item.get("group")
-            or item.get("category")
-            or item.get("group-title")
-            or default_group
-        ).strip()
+        name = _first_str(item, NAME_KEYS, "Chaîne")
+        logo = _first_str(item, LOGO_KEYS, "")
+        raw_group = _first_str(item, GROUP_KEYS, default_group)
 
         logo_attr = f' tvg-logo="{logo}"' if logo else ""
         extinf = f'#EXTINF:-1{logo_attr} group-title="{raw_group}",{name}'
 
         detected = detect_fr_or_tr(extinf, url, fallback_country=fallback_country)
         if detected:
-            target_group = (
-                raw_group
-                if raw_group.endswith((" FR", " TR"))
-                else normalize_group(raw_group, detected)
-            )
+            target_group = normalize_group(raw_group, detected)
             extinf = clean_extinf_for_siptv(extinf, target_group)
             entries.append((extinf, url))
 
@@ -299,12 +277,21 @@ def load_vod_entries() -> list[tuple[str, str]]:
         print(f"Avertissement : impossible de lire {VOD_FILE} ({err})")
         return []
 
+    if isinstance(data, dict):
+        items = data.get("items") or data.get("vod") or []
+    elif isinstance(data, list):
+        items = data
+    else:
+        return []
+
     vod_entries: list[tuple[str, str]] = []
-    for item in data:
-        name = item.get("name", "VOD")
-        group = item.get("group", "VOD FR")
-        logo = item.get("logo", "")
-        url = item.get("url", "").strip()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name", "VOD")).strip()
+        group = str(item.get("group", "VOD FR")).strip()
+        logo = str(item.get("logo", "")).strip()
+        url = str(item.get("url", "")).strip()
         if url:
             logo_attr = f' tvg-logo="{logo}"' if logo else ""
             extinf = f'#EXTINF:-1{logo_attr} group-title="{group}",{name}'
@@ -384,10 +371,15 @@ def filter_entries(
     return filtered, failed_entries, ok_count, dead_count
 
 
+def _country_from_extinf(extinf: str) -> str | None:
+    match = re.search(r'group-title="[^"]*?\s+(FR|TR)"', extinf)
+    return match.group(1) if match else None
+
+
 def write_failed_report(failed_entries: list[tuple[str, str]]) -> None:
     """Enregistre un rapport détaillé des chaînes ayant échoué au test."""
-    fr_failed = sum(1 for extinf, _ in failed_entries if ' FR"' in extinf)
-    tr_failed = sum(1 for extinf, _ in failed_entries if ' TR"' in extinf)
+    fr_failed = sum(1 for extinf, _ in failed_entries if _country_from_extinf(extinf) == "FR")
+    tr_failed = sum(1 for extinf, _ in failed_entries if _country_from_extinf(extinf) == "TR")
 
     lines = [
         "=== RAPPORT DES CHAÎNES ÉCHOUÉES ===",
@@ -420,18 +412,15 @@ def main() -> None:
                 seen_urls.add(stream_url)
                 raw_entries.append((extinf, stream_url))
 
-    # 2. Sources externes (Gist + free-codecs IPTV Finder + Turquie Extra)
+    # 2. Sources externes M3U
     for source_name, url in EXTRA_M3U_SOURCES.items():
         try:
             content = fetch_text(url)
         except (HTTPError, URLError, TimeoutError, OSError) as err:
-            print(
-                f"Avertissement : impossible de charger {source_name} ({err})"
-            )
+            print(f"Avertissement : impossible de charger {source_name} ({err})")
             continue
 
-        # Utilise le fallback TR pour les sources dédiées aux chaînes turques
-        if source_name in {"Turquie Extra", "GunesTV"}:
+        if source_name == "Turquie Extra":
             parsed = parse_country_m3u(content, "TR")
         else:
             parsed = parse_filtered_m3u(content, source_name)
@@ -453,9 +442,7 @@ def main() -> None:
         try:
             content = fetch_text(url)
         except (HTTPError, URLError, TimeoutError, OSError) as err:
-            print(
-                f"Avertissement : impossible de charger {source_name} ({err})"
-            )
+            print(f"Avertissement : impossible de charger {source_name} ({err})")
             continue
 
         parsed = parse_json_channels(content, fallback_country="TR")
@@ -481,11 +468,11 @@ def main() -> None:
 
     final_entries, failed_entries, ok_count, dead_count = filter_entries(raw_entries)
 
-    fr_count = sum(1 for extinf, _ in final_entries if ' FR"' in extinf)
-    tr_count = sum(1 for extinf, _ in final_entries if ' TR"' in extinf)
+    fr_count = sum(1 for extinf, _ in final_entries if _country_from_extinf(extinf) == "FR")
+    tr_count = sum(1 for extinf, _ in final_entries if _country_from_extinf(extinf) == "TR")
 
-    fr_failed = sum(1 for extinf, _ in failed_entries if ' FR"' in extinf)
-    tr_failed = sum(1 for extinf, _ in failed_entries if ' TR"' in extinf)
+    fr_failed = sum(1 for extinf, _ in failed_entries if _country_from_extinf(extinf) == "FR")
+    tr_failed = sum(1 for extinf, _ in failed_entries if _country_from_extinf(extinf) == "TR")
 
     write_failed_report(failed_entries)
 
