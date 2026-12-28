@@ -22,6 +22,7 @@ EXTRA_M3U_SOURCES = {
     "Turquie Extra": (
         "https://raw.githubusercontent.com/nylmz/iptv_tum_kanallar/main/iptv_tum_kanallar.m3u"
     ),
+    "https://raw.githubusercontent.com/Free-TV/IPTV/refs/heads/master/playlist.m3u8"),
 }
 
 # Sources JSON externes (ex: dépôt Oktay2617/gunestv)
